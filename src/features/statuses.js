@@ -16,7 +16,6 @@ module.exports = function register(env) {
     if (!text) throw new HttpError(400, 'Status 1 sampai 200 karakter.');
     let bg = typeof body.bg === 'string' ? body.bg : '';
     if (bg && !/^#[0-9a-fA-F]{6}$/.test(bg)) throw new HttpError(400, 'Warna latar tidak valid.');
-    if (bg && !(await hasPerk(user, 'statuscolor'))) bg = ''; // warna khusus butuh item Shop
     const id = uid();
     const t = now();
     await db.run('INSERT INTO statuses (id, author_id, text, bg, ts, expires_at) VALUES (?, ?, ?, ?, ?, ?)', [id, user.id, text, bg, t, t + DAY]);
@@ -27,7 +26,7 @@ module.exports = function register(env) {
     const t = now();
     await db.run('DELETE FROM statuses WHERE expires_at < ?', [t - DAY]);
     const rows = await db.all(
-      `SELECT s.*, u.name AS aname FROM statuses s JOIN users u ON u.id = s.author_id
+      `SELECT s.*, u.name AS aname, u.phone AS aphone FROM statuses s JOIN users u ON u.id = s.author_id
        WHERE s.expires_at > ? AND (s.author_id = ?
          OR s.author_id IN (SELECT CASE WHEN user_a = ? THEN user_b ELSE user_a END FROM conversations WHERE type = 'private' AND (user_a = ? OR user_b = ?))
          OR s.author_id IN (SELECT m2.user_id FROM conv_members m1 JOIN conv_members m2 ON m1.conv_id = m2.conv_id WHERE m1.user_id = ?))
@@ -37,7 +36,7 @@ module.exports = function register(env) {
     const out = [];
     for (const s of rows) {
       const v = await db.get('SELECT 1 AS x FROM status_views WHERE status_id = ? AND user_id = ?', [s.id, user.id]);
-      const o = { id: s.id, authorId: s.author_id, authorName: s.aname, text: s.text, bg: s.bg, ts: s.ts, expiresAt: s.expires_at, viewed: !!v };
+      const o = { id: s.id, authorId: s.author_id, authorName: s.aname, authorPhone: s.aphone, text: s.text, bg: s.bg, ts: s.ts, expiresAt: s.expires_at, viewed: !!v };
       if (s.author_id === user.id) o.viewCount = (await db.get('SELECT COUNT(*) AS n FROM status_views WHERE status_id = ?', [s.id])).n;
       out.push(o);
     }
