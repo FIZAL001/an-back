@@ -399,7 +399,12 @@ function createHandler({ db, config }) {
       if (config.isProduction && !config.jwtSecret) throw new HttpError(500, 'Server belum dikonfigurasi (JWT_SECRET).');
       await init();
       const url = new URL(req.url, 'http://localhost');
-      const path = url.pathname.replace(/\/+$/, '') || '/';
+      // Vercel mengganti jalur menjadi /api/index; jalur asli dikirim lewat ?__p= (lihat vercel.json).
+      let rawPath = url.pathname;
+      const orig = url.searchParams.get('__p');
+      if (orig !== null && (rawPath === '/api/index' || rawPath === '/api')) rawPath = '/' + orig;
+      url.searchParams.delete('__p');
+      const path = rawPath.replace(/\/+$/, '') || '/';
       let matched = null;
       let pathMatched = false;
       for (const r of routes) {
