@@ -39,6 +39,22 @@ function sendJson(res, status, obj) {
 }
 
 const MAX_BODY = 100 * 1024;
+const MEDIA_CHUNK = 1024 * 1024; // ukuran potongan file (Vercel membatasi isi permintaan ~4,5 MB)
+
+async function readRaw(req, max) {
+  if (Buffer.isBuffer(req.body)) {
+    if (req.body.length > max) throw new HttpError(413, 'Potongan file terlalu besar.');
+    return req.body;
+  }
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > max) throw new HttpError(413, 'Potongan file terlalu besar.');
+    chunks.push(c);
+  }
+  return Buffer.concat(chunks);
+}
 
 async function readBody(req) {
   // Vercel kadang sudah mem-parse body
@@ -93,4 +109,4 @@ function clientIp(req) {
   return (req.socket && req.socket.remoteAddress) || 'unknown';
 }
 
-module.exports = { HttpError, normalizePhone, cleanText, now, sendJson, readBody, makeLimiter, clientIp };
+module.exports = { MEDIA_CHUNK, readRaw, HttpError, normalizePhone, cleanText, now, sendJson, readBody, makeLimiter, clientIp };
