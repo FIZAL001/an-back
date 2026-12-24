@@ -1,6 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
-const { HttpError, normalizePhone, cleanText, now, sendJson, readBody, makeLimiter, clientIp } = require('./util');
+const { MEDIA_CHUNK, readRaw, HttpError, normalizePhone, cleanText, now, sendJson, readBody, makeLimiter, clientIp } = require('./util');
 const { hashPassword, verifyPassword, signToken, verifyToken } = require('./auth');
 const { isUniqueViolation } = require('./db');
 const { ensureSchema } = require('./schema');
@@ -40,6 +40,10 @@ function msgView(m) {
     editedTs: m.edited_ts || 0,
     deleted: !!m.deleted,
   };
+}
+
+function mediaView(m) {
+  return { id: m.id, kind: m.kind, name: m.name, mime: m.mime, size: Number(m.size), dur: Number(m.dur) };
 }
 
 function privateConvId(a, b) {
@@ -319,6 +323,8 @@ function createHandler({ db, config }) {
       for (const v of views) v.reactions = {};
       const byId = new Map(views.map((v) => [v.id, v]));
       for (const r of rx) byId.get(r.message_id).reactions[r.user_id] = r.emoji;
+      const ms = await db.all(`SELECT l.ref_id, m.* FROM media_links l JOIN media m ON m.id = l.media_id WHERE l.ref_type = 'message' AND l.ref_id IN (${marks})`, views.map((v) => v.id));
+      for (const r of ms) if (byId.get(r.ref_id)) byId.get(r.ref_id).media = mediaView(r);
     }
     return { messages: views, peerLastRead, serverTime: now() };
   });
@@ -326,7 +332,17 @@ function createHandler({ db, config }) {
   add('POST', '/api/conversations/:id/messages', true, async ({ user, params, body }) => {
     if (!limit('msg:' + user.id, 20, 10 * 1000)) throw new HttpError(429, 'Terlalu cepat mengirim pesan.');
     const c = await getConvFor(user, params.id);
-    const text = cleanText(body.text, 4000);
+    let media = null;
+    if (body.mediaId !== undefined && body.mediaId !== null) {
+      media = await db.get('SELECT * FROM media WHERE id = ? AND owner_id = ?', [String(body.mediaId), user.id]);
+      if (!media) throw new HttpError(400, 'Lampiran tidak ditemukan.');
+      const used = await db.get('SELECT 1 AS x FROM media_links WHERE media_id = ?', [media.id]);
+      if (used) throw new HttpError(400, 'Lampiran sudah dipakai.');
+      const have = await db.get('SELECT COUNT(*) AS n FROM media_chunks WHERE media_id = ?', [media.id]);
+      if (Number(have.n) !== Math.ceil(Number(media.size) / MEDIA_CHUNK)) throw new HttpError(400, 'Unggahan lampiran belum lengkap.');
+    }
+    const labels = { image: '📷 Foto', video: '🎬 Video', audio: '🎤 Suara', file: '📎 Berkas' };
+    const text = cleanText(body.text, 4000) || (media ? labels[media.kind] || '📎 Berkas' : '');
     if (!text) throw new HttpError(400, 'Pesan kosong atau lebih dari 4000 karakter.');
     let replyTo = null;
     if (body.replyTo !== undefined && body.replyTo !== null) {
@@ -339,6 +355,7 @@ function createHandler({ db, config }) {
     const t = now();
     await db.tx(async (tx) => {
       await tx.run('INSERT INTO messages (id, conv_id, sender_id, text, reply_to, ts, edited_ts, deleted) VALUES (?, ?, ?, ?, ?, ?, 0, 0)', [id, c.id, user.id, text, replyTo, t]);
+      if (media) await tx.run('INSERT INTO media_links (media_id, ref_type, ref_id) VALUES (?, ?, ?)', [media.id, 'message', id]);
       await tx.run('UPDATE conversations SET last_text = ?, last_ts = ? WHERE id = ?', [text.slice(0, 100), t, c.id]);
       await tx.run(
         `INSERT INTO reads (conv_id, user_id, last_read_ts) VALUES (?, ?, ?)
@@ -347,7 +364,9 @@ function createHandler({ db, config }) {
       );
     });
     const m = await db.get('SELECT * FROM messages WHERE id = ?', [id]);
-    return { status: 201, data: { message: msgView(m) } };
+    const view = msgView(m);
+    if (media) view.media = mediaView(media);
+    return { status: 201, data: { message: view } };
   });
 
   add('POST', '/api/conversations/:id/read', true, async ({ user, params }) => {
@@ -422,9 +441,17 @@ function createHandler({ db, config }) {
         return sendJson(res, 404, { error: 'Rute tidak ditemukan.', method: req.method, path });
       }
       const ctx = { req, params: matched.params, query: url.searchParams, body: {} };
-      if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT') ctx.body = await readBody(req);
+      if (matched.r.fn.raw) ctx.raw = await readRaw(req, MEDIA_CHUNK);
+      else if (req.method === 'POST' || req.method === 'PATCH' || req.method === 'PUT') ctx.body = await readBody(req);
       if (matched.r.auth) ctx.user = await authUser(req);
       const out = await matched.r.fn(ctx);
+      if (out && Buffer.isBuffer(out.raw)) {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/octet-stream');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Content-Length', String(out.raw.length));
+        return res.end(out.raw);
+      }
       if (out && out.status && out.data) sendJson(res, out.status, out.data);
       else sendJson(res, 200, out);
     } catch (e) {
