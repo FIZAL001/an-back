@@ -11,6 +11,7 @@ const LOADERS = [
   ['slots', () => require('./features/slots')],
   ['moderation', () => require('./features/moderation')],
   ['devtools', () => require('./features/devtools')],
+  ['media', () => require('./features/media')],
 ];
 
 module.exports = function register(env) {
